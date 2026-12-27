@@ -1,21 +1,42 @@
-MIT License
+LightPanel 署名链许可协议（MIT + Attribution Chain）
+SPDX-License-Identifier: LicenseRef-LightPanel-Attribution-Chain
 
-Copyright (c) 2026 thriken
+Copyright (c) 2026 thriken <thriken@vip.qq.com> (https://github.com/thriken)
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+本许可适用于 LightPanel 项目中由上述版权人及后续贡献者编写的代码、脚本、配置与文档。
+随项目附带的第三方组件 vendor/tinyfilemanager.php 与 panel/assets/vendor/qrcode.js
+各自保留上游 MIT 版权声明，不适用本协议第四条的署名链追加义务。
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+一、授权
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+特此免费授予任何获得本软件副本的人以无限制地处理本软件的权利，包括但不限于
+使用、复制、修改、合并、发布、分发、再许可和/或销售本软件的副本，但须遵守下列条件。
+
+二、署名链（核心条件）
+
+1. 保留：本软件的全部副本或实质部分中，必须完整保留上述版权声明、本许可全文，
+   以及 AUTHORS 文件中已有的全部作者署名条目；不得删除、合并或篡改既有条目。
+2. 追加：任何人修改本软件并对外分发（包括发布 fork、打包镜像、再发行、提供修改后的
+   Web 界面等）时，必须在 AUTHORS 署名链末尾追加本人的署名条目（姓名或昵称，可附
+   联系方式或主页链接），保持前序条目及其顺序不变。基于第二人版本继续修改并分发的，
+   须同时保留原始作者与第二人的署名，并再加本人署名，以此类推，使下游版本始终携带
+   完整的作者链。仅内部使用、未对外分发时不触发追加义务。
+3. 源文件头部：各源文件头部的版权声明与 AUTHORS 共同构成署名链。允许在源文件头部
+   追加新的作者行，但不得删除或改动已有行。
+4. 界面展示：若修改后的软件提供 Web 管理界面，须在界面中保留作者署名信息
+   （或在关于/页脚中展示完整署名链）。
+5. 不得利用前序作者姓名或链接为衍生版本背书，亦不得暗示前序作者认可或承担衍生版本
+   的责任。
+
+三、免责
+
+本软件按“原样”提供，不附带任何明示或暗示的保证，包括但不限于适销性、
+特定用途适用性与不侵权保证。在任何情况下，版权人或署名链中的任何作者均不对因
+使用或无法使用本软件而产生的任何索赔、损害或其他责任负责，无论其基于合同、
+侵权或其他法律理由。
+
+四、第三方组件
+
+vendor/tinyfilemanager.php（Tiny File Manager 2.6，MIT，prasathmani）与
+panel/assets/vendor/qrcode.js（qrcode-generator，MIT，Kazuhiko Arase）保留各自
+上游版权与许可声明，详情见 vendor/README.md。

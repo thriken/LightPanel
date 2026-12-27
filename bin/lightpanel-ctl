@@ -1,0 +1,612 @@
+#!/usr/bin/env bash
+# LightPanel — Copyright (c) 2026 thriken <thriken@vip.qq.com> (https://github.com/thriken)
+# 许可：LICENSE（MIT + 署名链，修改再分发须保留并追加所有前序作者署名）
+# LightPanel root 特权辅助脚本：只允许 sudoers 中 lpuser 以白名单方式调用
+# 所有文件内容由 PHP 面板先写入 stage 目录，本脚本只负责校验、落盘、nginx -t/php-fpm -t 与 reload
+set -euo pipefail
+
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+CONF="${LIGHTPANEL_CONF:-/etc/lightpanel/panel.conf}"
+[[ -r "$CONF" ]] || { echo "config not readable: $CONF" >&2; exit 1; }
+# shellcheck disable=SC1090
+source "$CONF"
+
+VHOST_DIR="${vhost_dir:-/usr/local/nginx/conf/vhost}"
+POOL_DIR="${fpm_pool_dir:-/usr/local/php/etc/php-fpm.d}"
+FPM_CONF="${fpm_conf:-/usr/local/php/etc/php-fpm.conf}"
+FPM_BIN="${fpm_bin:-/usr/local/php/sbin/php-fpm}"
+NGINX_CONF="${nginx_conf:-/usr/local/nginx/conf/nginx.conf}"
+NGINX_BIN="${nginx_bin:-$(dirname "$(dirname "$NGINX_CONF")")/sbin/nginx}"
+WAF_DIR="${waf_dir:-/usr/local/nginx/conf/waf}"
+SITE_ROOT="${site_root:-/home/www}"
+LOG_ROOT="${log_root:-/home/wwwlogs}"
+BACKUP_ROOT="${backup_root:-/home/wwwbackup}"
+DOC_ROOT="${doc_root:-/home/www/panel}"
+STAGE_DIR="${DOC_ROOT}/data/stage"
+DB_CNF="${db_cnf:-/etc/lightpanel/db.cnf}"
+ACME_SH="${acme_sh:-/usr/local/acme.sh/acme.sh}"
+DNS_ENV="${dns_env:-/etc/lightpanel/dns.env}"
+ACME_ENV="${acme_env:-/etc/lightpanel/acme.env}"
+
+log() { printf '[lightpanel-ctl] %s\n' "$*"; }
+die() { printf '[lightpanel-ctl] ERROR: %s\n' "$*" >&2; exit 1; }
+
+[[ $EUID -eq 0 ]] || die "仅 root 可执行"
+
+valid_domain() {
+  [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$ ]] \
+    && [[ ${#1} -le 253 ]] && [[ "$1" != *".."* ]]
+}
+# DNS-01 证书域名：允许最左侧 *. 通配符；站点目录用途仍用 valid_domain
+valid_cert_domain() {
+  local d="${1#\*.}"
+  [[ "$1" == "*."* && "$d" == *"."* ]] && valid_domain "$d" || valid_domain "$1"
+}
+valid_name() { [[ "$1" =~ ^[a-zA-Z0-9_-]{1,64}$ ]] && [[ "$1" != *".."* ]]; }
+valid_stage_name() { [[ "$1" =~ ^[a-zA-Z0-9_.-]{1,80}$ ]] && [[ "$1" != *".."* ]]; }
+valid_ip() {
+  local ip="${1%/*}" prefix="${1#*/}"
+  [[ "$1" == *"/"* && ( ! "$prefix" =~ ^[0-9]{1,2}$ || "$prefix" -gt 32 ) ]] && return 1
+  [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  local o
+  for o in ${ip//./ }; do (( o <= 255 )) || return 1; done
+  return 0
+}
+
+stage_path() {
+  valid_stage_name "$1" || die "非法 stage 文件名: $1"
+  local p="${STAGE_DIR}/$1"
+  [[ -f "$p" ]] || die "stage 文件不存在: $1"
+  [[ "$(readlink -f "$p")" == "${STAGE_DIR}/$1" ]] || die "stage 路径越界"
+  printf '%s' "$p"
+}
+
+nginx_reload() {
+  "$NGINX_BIN" -t >/dev/null 2>&1 || { "$NGINX_BIN" -t; die "nginx -t 失败，未执行 reload"; }
+  if command -v lnmp >/dev/null 2>&1; then
+    lnmp nginx reload >/dev/null 2>&1 || lnmp nginx start >/dev/null 2>&1 || die "nginx reload/start 失败"
+  else
+    "$NGINX_BIN" -s reload >/dev/null 2>&1 || /etc/init.d/nginx start >/dev/null 2>&1 || die "nginx reload/start 失败"
+  fi
+}
+nginx_restart() {
+  "$NGINX_BIN" -t >/dev/null 2>&1 || { "$NGINX_BIN" -t; die "nginx -t 失败，未执行 restart"; }
+  if command -v lnmp >/dev/null 2>&1; then
+    lnmp nginx stop >/dev/null 2>&1 || true
+    lnmp nginx start >/dev/null 2>&1 || die "nginx restart 失败"
+  else
+    "$NGINX_BIN" -s stop >/dev/null 2>&1 || true
+    "$NGINX_BIN" >/dev/null 2>&1 || /etc/init.d/nginx start >/dev/null 2>&1 || die "nginx restart 失败"
+  fi
+}
+fpm_reload() {
+  "$FPM_BIN" -t >/dev/null 2>&1 || { "$FPM_BIN" -t; die "php-fpm -t 失败，未执行 reload"; }
+  # 异步延迟重载：同步 reload 会中断正在等待本脚本返回的 PHP-FPM worker，导致 502
+  (
+    sleep 1
+    if command -v lnmp >/dev/null 2>&1; then
+      lnmp php-fpm reload >/dev/null 2>&1 || lnmp php-fpm start >/dev/null 2>&1
+    else
+      /etc/init.d/php-fpm reload >/dev/null 2>&1 || /etc/init.d/php-fpm start >/dev/null 2>&1
+    fi
+  ) </dev/null >/dev/null 2>&1 &
+}
+
+backup_file() {
+  local src="$1" label="$2" ts dir
+  [[ -e "$src" ]] || return 0
+  ts="$(date +%Y%m%d-%H%M%S)"
+  dir="${BACKUP_ROOT}/_ctl/${label}/${ts}"
+  mkdir -p "$dir"
+  cp -p "$src" "$dir/"
+}
+
+act_panel_init() {
+  [[ $# -eq 2 ]] || die "用法: panel-init <port> <entry>"
+  local port="$1" entry="$2" backend_port="${backend_port:-}"
+  [[ "$port" =~ ^[0-9]+$ ]] && (( port >= 10000 && port <= 65535 )) || die "非法端口"
+  [[ "$backend_port" =~ ^[0-9]+$ ]] && (( backend_port >= 10000 && backend_port <= 65535 )) || die "非法内部后端端口"
+  [[ "$backend_port" != "$port" ]] || die "内部后端端口不能与面板端口相同"
+  [[ "$entry" =~ ^/[a-zA-Z0-9_-]{3,32}$ ]] || die "非法入口路径"
+  mkdir -p "$VHOST_DIR" "$DOC_ROOT"
+
+  # 面板使用独立公网端口，不占用 80 default_server，也不改动 nginx.conf 与默认站点
+  cat > "${VHOST_DIR}/zz-lightpanel-backend.conf" <<EOF
+server {
+    listen 127.0.0.1:${backend_port};
+    server_name _;
+    root ${DOC_ROOT};
+    index index.php;
+    charset utf-8;
+    client_max_body_size 8m;
+
+    location / { try_files \$uri \$uri/ =404; }
+    location ~ ^/assets/ { expires 7d; try_files \$uri =404; }
+    location ~ \.php\$ {
+        fastcgi_pass unix:/tmp/lightpanel.sock;
+        fastcgi_index index.php;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
+        fastcgi_param DOCUMENT_ROOT \$realpath_root;
+        fastcgi_read_timeout 60s;
+    }
+    location ~ /\.(?!well-known) { deny all; }
+    access_log ${LOG_ROOT}/lightpanel-backend.log;
+    error_log ${LOG_ROOT}/lightpanel-backend.error.log;
+}
+EOF
+
+  cat > "${VHOST_DIR}/zz-lightpanel.conf" <<EOF
+server {
+    listen ${port};
+    server_name _;
+    charset utf-8;
+
+    location = ${entry} { return 301 ${entry}/; }
+    location ^~ ${entry}/ {
+        proxy_pass http://127.0.0.1:${backend_port}/;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-LightPanel-Entry ${entry};
+        proxy_set_header X-Forwarded-Host \$http_host;
+        proxy_set_header X-Forwarded-Prefix ${entry};
+    }
+    location / { return 403; }
+    access_log ${LOG_ROOT}/lightpanel.log;
+    error_log ${LOG_ROOT}/lightpanel.error.log;
+}
+EOF
+  if ! "$NGINX_BIN" -t >/dev/null 2>&1; then
+    "$NGINX_BIN" -t
+    rm -f "${VHOST_DIR}/zz-lightpanel.conf" "${VHOST_DIR}/zz-lightpanel-backend.conf"
+    die "面板 vhost 校验失败，已清理"
+  fi
+  # 变更监听端口时旧 socket 可能仍被占用，reload 不会释放，需要完整 restart
+  nginx_restart
+  log "面板 vhost 已写入：专用端口 ${port}，入口 ${entry}/，后端 127.0.0.1:${backend_port}"
+}
+
+act_write_vhost() {
+  [[ $# -eq 2 ]] || die "用法: write-vhost <domain> <stage_name>"
+  local domain="$1" src target
+  valid_domain "$domain" || die "非法域名: $domain"
+  src="$(stage_path "$2")"
+  target="${VHOST_DIR}/${domain}.conf"
+  mkdir -p "$VHOST_DIR"
+  backup_file "$target" "vhost/${domain}"
+  cp "$src" "$target"
+  chmod 644 "$target"
+  if ! "$NGINX_BIN" -t >/dev/null 2>&1; then
+    "$NGINX_BIN" -t
+    if [[ -f "${BACKUP_ROOT}/_ctl/vhost/${domain}/$(ls -1 "${BACKUP_ROOT}/_ctl/vhost/${domain}" 2>/dev/null | tail -1)/${domain}.conf" ]]; then
+      cp -p "${BACKUP_ROOT}/_ctl/vhost/${domain}/$(ls -1 "${BACKUP_ROOT}/_ctl/vhost/${domain}" | tail -1)/${domain}.conf" "$target"
+    else
+      rm -f "$target"
+    fi
+    die "新 vhost 校验失败，已回滚"
+  fi
+  if [[ -d "${SITE_ROOT}/${domain}/log" ]]; then
+    chown www:www "${SITE_ROOT}/${domain}/log"/*.log 2>/dev/null || true
+  fi
+  nginx_reload
+}
+
+act_remove_vhost() {
+  [[ $# -eq 1 ]] || die "用法: remove-vhost <domain>"
+  local domain="$1" target="${VHOST_DIR}/$1.conf"
+  valid_domain "$domain" || die "非法域名"
+  [[ -f "$target" ]] || die "vhost 不存在: $domain"
+  backup_file "$target" "vhost/${domain}"
+  rm -f "$target"
+  nginx_reload
+}
+
+act_write_pool() {
+  [[ $# -eq 2 ]] || die "用法: write-pool <name> <stage_name>"
+  local name="$1" src target
+  valid_name "$name" || die "非法 pool 名"
+  src="$(stage_path "$2")"
+  target="${POOL_DIR}/${name}.conf"
+  mkdir -p "$POOL_DIR"
+  backup_file "$target" "pool/${name}"
+  cp "$src" "$target"
+  chmod 640 "$target"
+  if ! "$FPM_BIN" -t >/dev/null 2>&1; then
+    "$FPM_BIN" -t
+    local latest
+    latest="$(ls -1 "${BACKUP_ROOT}/_ctl/pool/${name}" 2>/dev/null | tail -1 || true)"
+    if [[ -n "$latest" && -f "${BACKUP_ROOT}/_ctl/pool/${name}/${latest}/${name}.conf" ]]; then
+      cp -p "${BACKUP_ROOT}/_ctl/pool/${name}/${latest}/${name}.conf" "$target"
+    else
+      rm -f "$target"
+    fi
+    die "新 pool 校验失败，已回滚"
+  fi
+  fpm_reload
+}
+
+act_remove_pool() {
+  [[ $# -eq 1 ]] || die "用法: remove-pool <name>"
+  local name="$1" target="${POOL_DIR}/$1.conf"
+  valid_name "$name" || die "非法 pool 名"
+  [[ -f "$target" ]] || die "pool 不存在: $name"
+  backup_file "$target" "pool/${name}"
+  rm -f "$target"
+  fpm_reload
+}
+
+act_site_toggle() {
+  [[ $# -eq 2 ]] || die "用法: site-toggle <domain> <up|down>"
+  local domain="$1" mode="$2" target="${VHOST_DIR}/$1.conf"
+  valid_domain "$domain" || die "非法域名"
+  [[ -f "$target" ]] || die "vhost 不存在: $domain"
+  backup_file "$target" "vhost/${domain}"
+  local tmp
+  tmp="$(mktemp)"
+  if [[ "$mode" == "down" ]]; then
+    if ! grep -q '# lightpanel:503' "$target"; then
+      awk '/^server[[:space:]]*\{/ && !done {
+        print
+        print "    # lightpanel:503"
+        print "    return 503;"
+        done = 1
+        next
+      } { print }' "$target" > "$tmp"
+      cat "$tmp" > "$target"
+    fi
+  elif [[ "$mode" == "up" ]]; then
+    awk '/# lightpanel:503/ { getline; next } { print }' "$target" > "$tmp"
+    cat "$tmp" > "$target"
+  else
+    rm -f "$tmp"
+    die "mode 只能为 up/down"
+  fi
+  rm -f "$tmp"
+  nginx_reload
+}
+
+act_mkdir_site() {
+  [[ $# -eq 1 ]] || die "用法: mkdir-site <domain>"
+  local domain="$1" dir
+  valid_domain "$domain" || die "非法域名"
+  dir="${SITE_ROOT}/${domain}"
+  mkdir -p "${dir}/ssl" "${dir}/webroot" "${dir}/log"
+  # 新站点放一份默认 index.php（已存在则不覆盖）
+  local tpl="${app_root:-/opt/lightpanel}/panel/templates/site-index.php"
+  if [[ ! -f "${dir}/webroot/index.php" ]]; then
+    if [[ -f "$tpl" ]]; then
+      cp "$tpl" "${dir}/webroot/index.php"
+    else
+      printf '%s\n' "<?php echo 'It works! ' . PHP_VERSION;" > "${dir}/webroot/index.php"
+    fi
+    chmod 644 "${dir}/webroot/index.php"
+  fi
+  # 预建日志文件并交给 www，避免 nginx -t 以 root 创建导致面板无法清空日志
+  touch "${dir}/log/access.log" "${dir}/log/error.log" "${dir}/log/slow.log"
+  chown -R www:www "$dir" 2>/dev/null || true
+  chmod 644 "${dir}/log"/*.log
+  chmod 755 "$dir" "${dir}/webroot" "${dir}/log"
+  chmod 700 "${dir}/ssl"
+}
+
+act_remove_site_dir() {
+  [[ $# -eq 1 ]] || die "用法: remove-site-dir <domain>"
+  local domain="$1" dir
+  valid_domain "$domain" || die "非法域名"
+  dir="${SITE_ROOT}/${domain}"
+  [[ -d "$dir" ]] || die "站点目录不存在"
+  [[ "$dir" == "${SITE_ROOT}/"* ]] || die "路径越界"
+  rm -rf -- "$dir"
+}
+
+act_backup_site() {
+  [[ $# -eq 1 ]] || die "用法: backup-site <domain>"
+  local domain="$1" ts dir pool
+  valid_domain "$domain" || die "非法域名"
+  ts="$(date +%Y%m%d-%H%M%S)"
+  dir="${BACKUP_ROOT}/${domain}"
+  pool="${domain//./_}"
+  mkdir -p "$dir"
+  tar czf "${dir}/${ts}.tar.gz" \
+    -C "/" \
+    "${VHOST_DIR}/${domain}.conf" \
+    "${POOL_DIR}/${pool}.conf" \
+    "${SITE_ROOT}/${domain}" \
+    2>/dev/null || true
+  log "备份完成: ${dir}/${ts}.tar.gz"
+}
+
+act_clear_logs() {
+  [[ $# -eq 1 ]] || die "用法: clear-logs <domain>"
+  local domain="$1" dir
+  valid_domain "$domain" || die "非法域名"
+  dir="${SITE_ROOT}/${domain}/log"
+  [[ -d "$dir" ]] || die "日志目录不存在"
+  : > "${dir}/access.log"
+  : > "${dir}/error.log"
+}
+
+act_service() {
+  [[ $# -eq 2 ]] || die "用法: service <nginx|php-fpm|mysql|mariadb> <start|stop|restart|reload|status>"
+  local svc="$1" op="$2"
+  case "$svc" in nginx|php-fpm|mysql|mariadb) ;; *) die "非法服务名" ;; esac
+  case "$op" in start|stop|restart|reload|status) ;; *) die "非法操作" ;; esac
+  if command -v lnmp >/dev/null 2>&1; then lnmp "$svc" "$op"; else systemctl "$op" "$svc"; fi
+}
+
+act_db_sql() {
+  [[ $# -eq 1 ]] || die "用法: db-sql <stage_name>"
+  local src
+  src="$(stage_path "$1")"
+  [[ -r "$DB_CNF" ]] || die "数据库凭据文件不可读: $DB_CNF"
+  mysql --defaults-file="$DB_CNF" --batch --skip-column-names --default-character-set=utf8mb4 < "$src"
+}
+
+act_cert_install() {
+  [[ $# -eq 3 ]] || die "用法: cert-install <domain> <key_stage> <chain_stage>"
+  local domain="$1" key chain dir
+  valid_domain "$domain" || die "非法域名"
+  key="$(stage_path "$2")"
+  chain="$(stage_path "$3")"
+  dir="${SITE_ROOT}/${domain}/ssl"
+  mkdir -p "$dir"
+  cp "$key" "$dir/key.pem"
+  cp "$chain" "$dir/fullchain.pem"
+  chmod 600 "$dir/key.pem" "$dir/fullchain.pem"
+  nginx_reload
+}
+
+acme_issue_args() {
+  local email="$1" server="${ACME_SERVER:-letsencrypt}"
+  shift
+  local eab_args=()
+  if [[ -n "${EAB_KID:-}" && -n "${EAB_HMAC_KEY:-}" ]]; then
+    eab_args=(--eab-kid "$EAB_KID" --eab-hmac-key "$EAB_HMAC_KEY")
+  fi
+  "$ACME_SH" --server "$server" --issue "$@" \
+    --accountemail "$email" --keylength ec-256 "${eab_args[@]}"
+}
+
+cert_install_from_acme() {
+  local domain="$1" dir="${SITE_ROOT}/${domain}/ssl"
+  mkdir -p "$dir"
+  "$ACME_SH" --install-cert -d "$domain" --ecc \
+    --key-file "${dir}/key.pem" \
+    --fullchain-file "${dir}/fullchain.pem" \
+    --reloadcmd "${NGINX_BIN} -t && lnmp nginx reload" \
+    || die "安装证书失败"
+  chmod 600 "${dir}/key.pem" "${dir}/fullchain.pem"
+}
+
+act_cert_issue() {
+  [[ $# -eq 3 ]] || die "用法: cert-issue <domain> <dns_provider> <email>"
+  local domain="$1" provider="$2" email="$3"
+  valid_cert_domain "$domain" || die "非法域名"
+  [[ "$provider" =~ ^[a-z0-9_]{2,24}$ ]] || die "非法 DNS 服务商"
+  [[ "$email" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] || die "非法邮箱"
+  [[ -x "$ACME_SH" ]] || die "acme.sh 未安装: $ACME_SH"
+  [[ -r "$DNS_ENV" ]] || die "未配置 DNS API 凭据: ${DNS_ENV}（见 readme.md 证书章节）"
+  # 兼容 dns-save 写入的 KEY='value' 形式及终端手写的 KEY=value
+  if ! grep -Eq '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=[[:space:]]*[^[:space:]#]+' "$DNS_ENV"; then
+    die "DNS API 凭据未填写：请先在面板「证书 → 设置」填写服务商 Key/Secret"
+  fi
+  # 凭据只存于 root 600 文件，不经面板 API 传输
+  set -a
+  # shellcheck disable=SC1090
+  source "$DNS_ENV"
+  [[ -r "$ACME_ENV" ]] && source "$ACME_ENV"
+  set +a
+  acme_issue_args "$email" --dns "dns_${provider}" -d "$domain" \
+    || die "acme.sh DNS 验证失败，请检查 ${DNS_ENV} 中的 API 凭据"
+  cert_install_from_acme "$domain"
+}
+
+act_dns_save() {
+  [[ $# -eq 1 ]] || die "用法: dns-save <stage_name>"
+  local src key value line tmp
+  src="$(stage_path "$1")"
+  [[ -r "$src" ]] || die "凭据暂存文件不存在"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" == *=* ]] || die "凭据格式非法"
+    key="${line%%=*}"
+    value="${line#*=}"
+    [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "非法变量名: $key"
+    [[ "$value" =~ ^[A-Za-z0-9._~+/=-]+$ ]] || die "凭据含非法字符（仅允许字母数字与 . _ ~ + / = -）"
+  done < "$src"
+  mkdir -p "$(dirname "$DNS_ENV")"
+  touch "$DNS_ENV"
+  chmod 600 "$DNS_ENV"
+  tmp="$(mktemp)"
+  # 删除待更新变量的旧定义，保留注释和其他服务商的凭据
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)= ]]; then
+      key="${BASH_REMATCH[1]}"
+      if grep -q "^${key}=" "$src"; then continue; fi
+    fi
+    printf '%s\n' "$line" >> "$tmp"
+  done < "$DNS_ENV"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" == *=* ]] || continue
+    printf "%s='%s'\n" "${line%%=*}" "${line#*=}" >> "$tmp"
+  done < "$src"
+  cat "$tmp" > "$DNS_ENV"
+  rm -f "$tmp"
+  chmod 600 "$DNS_ENV"
+  chown root:root "$DNS_ENV"
+  printf 'DNS 凭据已保存\n'
+}
+
+act_dns_status() {
+  local line key p found=''
+  [[ -r "$DNS_ENV" ]] || { printf ''; return 0; }
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"
+    [[ "$line" == *=* ]] || continue
+    key="${line%%=*}"
+    key="${key#"${key%%[![:space:]]*}"}"
+    [[ "$key" =~ ^[A-Za-z0-9_]+$ ]] || continue
+    case "$key" in
+      Ali_Key|Ali_Secret) p='ali' ;;
+      DP_Id|DP_Key) p='dp' ;;
+      CF_Token|CF_Account_ID|CF_Key|CF_Email) p='cf' ;;
+      *) p='' ;;
+    esac
+    [[ -n "$p" ]] && [[ ",${found}," != *",${p},"* ]] && found+="${found:+,}${p}"
+  done < "$DNS_ENV"
+  printf '%s\n' "$found"
+}
+
+act_acme_status() {
+  local email='' server='' eab='no' line
+  if [[ -r "$ACME_ENV" ]]; then
+    # shellcheck disable=SC1090
+    source "$ACME_ENV"
+  fi
+  email="${ACCOUNT_EMAIL:-}"
+  server="${ACME_SERVER:-}"
+  local account_conf
+  account_conf="$(dirname "$ACME_SH")/account.conf"
+  if [[ -z "$email" && -r "$account_conf" ]]; then
+    email="$(sed -n "s/^ACCOUNT_EMAIL='\?\([^']*\)'\?.*/\1/p" "$account_conf" | head -1)"
+  fi
+  if [[ -z "$server" && -r "$account_conf" ]]; then
+    server="$(sed -n "s/^DEFAULT_ACME_SERVER='\?\([^']*\)'\?.*/\1/p" "$account_conf" | head -1)"
+  fi
+  [[ -n "${EAB_KID:-}" && -n "${EAB_HMAC_KEY:-}" ]] && eab='yes'
+  # 仅输出非敏感状态，不回显 EAB TOKEN
+  email="${email//\\/\\\\}"
+  email="${email//\"/\\\"}"
+  server="${server//\\/\\\\}"
+  server="${server//\"/\\\"}"
+  printf '{"email":"%s","server":"%s","eab":"%s","acme_sh":"%s"}\n' \
+    "$email" "$server" "$eab" "$ACME_SH"
+}
+
+act_acme_account() {
+  [[ $# -eq 4 ]] || die "用法: acme-account <email> <server> <kid_stage> <hmac_stage>"
+  local email="$1" server="$2" kid hmac
+  [[ "$email" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] || die "非法邮箱"
+  [[ "$email" != *"'"* && "$email" != *'"'* ]] || die "非法邮箱"
+  [[ "$server" =~ ^[a-z0-9.-]{3,40}$ ]] || die "非法 CA 服务名"
+  kid="$(tr -d '\r\n' < "$(stage_path "$3")")"
+  hmac="$(tr -d '\r\n' < "$(stage_path "$4")")"
+  local v
+  for v in "$kid" "$hmac"; do
+    [[ "$v" =~ ^[A-Za-z0-9_=+/-]*$ ]] || die "EAB TOKEN 含非法字符（仅允许字母数字与 _=+/-）"
+  done
+  cat > "$ACME_ENV" <<EOF
+# ACME 账户与 EAB TOKEN（root 600，不向面板前端回显密钥）
+ACCOUNT_EMAIL='${email}'
+ACME_SERVER='${server}'
+EAB_KID='${kid}'
+EAB_HMAC_KEY='${hmac}'
+EOF
+  chmod 600 "$ACME_ENV"
+  if [[ -x "$ACME_SH" ]]; then
+    # shellcheck disable=SC1090
+    source "$ACME_ENV"
+    "$ACME_SH" --set-default-ca --server "$ACME_SERVER" >/dev/null \
+      || die "切换默认 CA 失败"
+    local eab_args=()
+    if [[ -n "$EAB_KID" && -n "$EAB_HMAC_KEY" ]]; then
+      eab_args=(--eab-kid "$EAB_KID" --eab-hmac-key "$EAB_HMAC_KEY")
+    fi
+    if ! "$ACME_SH" --register-account -m "$ACCOUNT_EMAIL" --server "$ACME_SERVER" \
+      "${eab_args[@]}"; then
+      log "ACME 账户注册未成功（配置已保存，签发证书时会自动重试；请检查邮箱与 EAB TOKEN）"
+    fi
+  fi
+  log "ACME 账户配置已保存（CA=${server}，EAB=$([[ -n "$kid" ]] && echo yes || echo no)）"
+}
+
+act_waf_toggle() {
+  [[ $# -eq 1 ]] || die "用法: waf-toggle <on|off>"
+  local mode="$1" tmp
+  cp -p "$NGINX_CONF" "${NGINX_CONF}.lightpanel.waf.bak"
+  tmp="$(mktemp)"
+  if [[ "$mode" == "on" ]]; then
+    if ! grep -q 'access_by_lua_file.*waf/waf.lua' "$NGINX_CONF"; then
+      awk -v waf="$WAF_DIR" '
+        /^http([[:space:]]*\{)?[[:space:]]*$/ && !done {
+          print
+          if ($0 !~ /\{/) { if ((getline nextline) > 0) print nextline }
+          print "    access_by_lua_file " waf "/waf.lua;"
+          done = 1
+          next
+        } { print }
+      ' "$NGINX_CONF" > "$tmp"
+      cat "$tmp" > "$NGINX_CONF"
+    fi
+  elif [[ "$mode" == "off" ]]; then
+    awk '/access_by_lua_file.*waf\/waf\.lua;/ { next } { print }' "$NGINX_CONF" > "$tmp"
+    cat "$tmp" > "$NGINX_CONF"
+  else
+    rm -f "$tmp"
+    cp -p "${NGINX_CONF}.lightpanel.waf.bak" "$NGINX_CONF"
+    die "mode 只能为 on/off"
+  fi
+  rm -f "$tmp"
+  if ! "$NGINX_BIN" -t >/dev/null 2>&1; then
+    "$NGINX_BIN" -t
+    cp -p "${NGINX_CONF}.lightpanel.waf.bak" "$NGINX_CONF"
+    die "WAF 开关校验失败，已回滚"
+  fi
+  nginx_reload
+}
+
+act_waf_iplist() {
+  [[ $# -eq 2 ]] || die "用法: waf-iplist <whitelist|blacklist> <stage_name>"
+  local kind="$1" src key entries line
+  [[ "$kind" == "whitelist" || "$kind" == "blacklist" ]] || die "非法名单类型"
+  src="$(stage_path "$2")"
+  entries=""
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line//[[:space:]]/}"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    valid_ip "$line" || die "非法 IP/CIDR: $line"
+    entries+="\"${line}\","
+  done < "$src"
+  entries="${entries%,}"
+  if [[ "$kind" == "whitelist" ]]; then key="ipWhitelist"; else key="ipBlocklist"; fi
+  local cfg="${WAF_DIR}/config.lua"
+  [[ -f "$cfg" ]] || die "WAF config.lua 不存在"
+  cp -p "$cfg" "${cfg}.lightpanel.bak"
+  local tmp
+  tmp="$(mktemp)"
+  awk -v key="$key" -v entries="$entries" '
+    $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
+      sub(/=.*/, "= {" entries "}")
+    }
+    { print }
+  ' "$cfg" > "$tmp"
+  cat "$tmp" > "$cfg"
+  rm -f "$tmp"
+  nginx_reload
+}
+
+case "${1:-}" in
+  panel-init)   shift; act_panel_init "$@" ;;
+  write-vhost)  shift; act_write_vhost "$@" ;;
+  remove-vhost) shift; act_remove_vhost "$@" ;;
+  write-pool)   shift; act_write_pool "$@" ;;
+  remove-pool)  shift; act_remove_pool "$@" ;;
+  site-toggle)  shift; act_site_toggle "$@" ;;
+  mkdir-site)      shift; act_mkdir_site "$@" ;;
+  remove-site-dir) shift; act_remove_site_dir "$@" ;;
+  backup-site)     shift; act_backup_site "$@" ;;
+  clear-logs)   shift; act_clear_logs "$@" ;;
+  service)      shift; act_service "$@" ;;
+  db-sql)       shift; act_db_sql "$@" ;;
+  cert-install) shift; act_cert_install "$@" ;;
+  cert-issue)   shift; act_cert_issue "$@" ;;
+  dns-save)     shift; act_dns_save "$@" ;;
+  dns-status)   shift; act_dns_status "$@" ;;
+  acme-status)  shift; act_acme_status "$@" ;;
+  acme-account) shift; act_acme_account "$@" ;;
+  waf-toggle)   shift; act_waf_toggle "$@" ;;
+  waf-iplist)   shift; act_waf_iplist "$@" ;;
+  *) die "未知动作: ${1:-<empty>}" ;;
+esac
