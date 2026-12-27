@@ -23,6 +23,8 @@ LightPanel 是面向 **LNMP 2.4** 的轻量级 Web 管理层：以 LNMP 官方�
 - **认证与会话**：管理员用户名 + bcrypt 密码 + 默认关闭的 TOTP 2FA，5 次失败锁 IP 1 小时，会话 8 小时，所有写操作需 CSRF；登录页与控制台均支持明暗主题
 - **开箱能力**：acme.sh DNS API 一键签发（含通配符）、证书导入并自动绑定站点、Tiny File Manager 文件管理、ngx_lua_waf WAF 与 IP 黑白名单、数据库账号密码保险库、全量/单站点/仅数据库备份与安全卸载
 
+**界面预览**：[登录页](docs/screenshots/01-login.png) · [站点管理](docs/screenshots/02-sites.png) · [文件管理](docs/screenshots/03-files.png) · [证书签发与管理](docs/screenshots/04-cert-issue.png) · [DNS API 凭据配置](docs/screenshots/05-cert-settings.png) · [账户安全](docs/screenshots/06-account.png)（详见 `how-to.md`）。
+
 ## 三、安装与环境
 
 ### 3.1 环境要求

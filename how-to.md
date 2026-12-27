@@ -76,6 +76,19 @@ sudo php /opt/lightpanel/bin/lp-totp.php --user 'myuser' # 修改管理员用户
 | 审计 | 最近 100 条操作日志（含成功/失败、IP、详情） |
 | 账户 | 修改管理员用户名与密码、TOTP 2FA 开关与二维码 |
 
+### 界面预览
+
+以下截图取自运行中的面板（示例数据，域名与凭据请按实际环境填写）：
+
+| 界面 | 截图 |
+| --- | --- |
+| 登录页 | ![登录页](docs/screenshots/01-login.png) |
+| 站点管理 | ![站点管理](docs/screenshots/02-sites.png) |
+| 文件管理 | ![文件管理](docs/screenshots/03-files.png) |
+| SSL 证书 · 签发与管理 | ![SSL 证书签发与管理](docs/screenshots/04-cert-issue.png) |
+| SSL 证书 · 设置（DNS API 凭据） | ![DNS API 凭据配置](docs/screenshots/05-cert-settings.png) |
+| 账户安全（2FA 开关） | ![账户安全](docs/screenshots/06-account.png) |
+
 ### TOTP 动态验证码（2FA）使用说明
 
 TOTP（Time-based One-Time Password，RFC 6238）是基于时间的一次性密码：由服务器保存的 Base32 密钥与当前时间经 HMAC-SHA1 算出 6 位数字，每 30 秒刷新，无需短信或邮件，断网也能生成。

@@ -37,24 +37,28 @@ $certs    = new CertService($config, $state, $runner, $nginx);
 $waf      = new WafService($config, $state, $runner);
 $services = new ServiceCtl($config, $runner);
 
-// 从 AUTHORS 署名链读取完整作者列表，随衍生版本追加自动生效
-$authorLine = static function (Config $config): string {
+// 从 AUTHORS 署名链读取作者列表：界面只显示紧凑署名，悬停 title 展示完整署名链
+$authorCredit = static function (Config $config): array {
     foreach ([$config->get('app_root', '/opt/lightpanel') . '/AUTHORS', dirname(__DIR__, 2) . '/AUTHORS'] as $file) {
         if (!is_file($file)) {
             continue;
         }
         $names = [];
+        $full = [];
         foreach (preg_split('/\R/', (string) file_get_contents($file)) ?: [] as $line) {
             if (preg_match('/^-\s+(.+?)\s+—/', $line, $m)) {
-                $names[] = trim($m[1]);
+                $entry = trim($m[1]);
+                $full[] = $entry;
+                $names[] = trim((string) preg_replace('/<[^>]*>|\([^)]*\)/', '', $entry));
             }
         }
         if ($names !== []) {
-            return '© ' . implode(' · ', $names);
+            return ['short' => '© ' . implode(' · ', $names), 'full' => implode('；', $full)];
         }
     }
-    return '© thriken';
+    return ['short' => '© thriken', 'full' => 'thriken <thriken@vip.qq.com> (https://github.com/thriken)'];
 };
+$credit = $authorCredit($config);
 
 // 对外的简短错误提示，完整 stderr 放 detail 字段由前端按需展开
 $friendlyError = static function (string $msg): string {
@@ -301,8 +305,8 @@ $assetVer = static function (string $file): string {
     <?php endif; ?>
     <button type="submit" class="btn">登录</button>
     <p class="msg" id="login-msg"></p>
+    <p class="lp-credit login-credit" title="署名链：<?= htmlspecialchars($credit['full'], ENT_QUOTES) ?>">LightPanel <?= htmlspecialchars($credit['short'], ENT_QUOTES) ?> · <a href="https://github.com/thriken" target="_blank" rel="noopener noreferrer">GitHub</a></p>
   </form>
-  <p class="lp-credit login-credit">LightPanel <?= htmlspecialchars($authorLine($config), ENT_QUOTES) ?> · <a href="https://github.com/thriken" target="_blank" rel="noopener noreferrer">github.com/thriken</a></p>
 </div>
 <script>
 document.getElementById('login-form').addEventListener('submit', async e => {
@@ -331,6 +335,10 @@ document.getElementById('login-form').addEventListener('submit', async e => {
       <button data-tab="account"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg>账户</button>
     </nav>
     <button id="logout" class="logout">退出登录</button>
+    <div class="lp-credit sidebar-credit" title="署名链：<?= htmlspecialchars($credit['full'], ENT_QUOTES) ?>">
+      LightPanel <?= htmlspecialchars($credit['short'], ENT_QUOTES) ?><br>
+      <a href="https://github.com/thriken" target="_blank" rel="noopener noreferrer">github.com/thriken</a>
+    </div>
   </aside>
   <main>
     <header class="topbar">
@@ -344,7 +352,6 @@ document.getElementById('login-form').addEventListener('submit', async e => {
       </div>
     </header>
     <section id="panel-content"><p class="muted">加载中...</p></section>
-    <footer class="lp-credit">LightPanel <?= htmlspecialchars($authorLine($config), ENT_QUOTES) ?> · <a href="https://github.com/thriken" target="_blank" rel="noopener noreferrer">github.com/thriken</a> · 署名链许可见 LICENSE</footer>
   </main>
 </div>
 <script>window.LP_BOOT = {csrf: <?= json_encode($auth->csrfToken()) ?>, entry: <?= json_encode($config->get('entry')) ?>};</script>
