@@ -234,7 +234,7 @@ EOF
 fi
 cat > "${CONF_DIR}/panel.conf" <<EOF
 # LightPanel 配置（shell 与 PHP 共用，扁平 key=value，仅 root:lpuser 可读）
-version='0.1.0'
+version='0.1.1'
 port='${PORT}'
 backend_port='${BACKEND_PORT}'
 entry='${ENTRY}'

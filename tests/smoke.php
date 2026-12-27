@@ -7,7 +7,7 @@ declare(strict_types=1);
 $tmp = sys_get_temp_dir() . '/lightpanel-smoke-' . bin2hex(random_bytes(4));
 mkdir($tmp . '/data', 0700, true);
 $entry = '/admin_0123456789ab';
-file_put_contents($tmp . '/panel.conf', "version='0.1.0'\nentry='{$entry}'\nstate_file='{$tmp}/data/state.json'\ndata_dir='{$tmp}/data'\nsudo_helper='/bin/true'\n");
+file_put_contents($tmp . '/panel.conf', "version='0.1.1'\nentry='{$entry}'\nstate_file='{$tmp}/data/state.json'\ndata_dir='{$tmp}/data'\nsudo_helper='/bin/true'\n");
 file_put_contents($tmp . '/admin.json', json_encode([
     'password_hash' => password_hash('SmokeTestPassword1!', PASSWORD_DEFAULT),
     'totp_secret'   => 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',

@@ -119,7 +119,7 @@ if (isset($_GET['api']) || str_ends_with(rtrim($path, '/'), '/api') || str_ends_
                 'bootstrap' => [
                     'csrf'     => $auth->csrfToken(),
                     'username' => $auth->username(),
-                    'version'  => $config->get('version', '0.1.0'),
+                    'version'  => $config->get('version', '0.1.1'),
                     'entry'   => $config->get('entry'),
                     'sites'   => $state->read()['sites'] ?? [],
                     'deleted' => $state->read()['deleted'] ?? [],
@@ -323,7 +323,7 @@ document.getElementById('login-form').addEventListener('submit', async e => {
 <?php else: ?>
 <div id="app" class="layout">
   <aside class="sidebar">
-    <div class="brand"><span class="brand-mark">LP</span>LightPanel <span>v<?= htmlspecialchars($config->get('version', '0.1.0'), ENT_QUOTES) ?></span></div>
+    <div class="brand"><span class="brand-mark">LP</span>LightPanel <span>v<?= htmlspecialchars($config->get('version', '0.1.1'), ENT_QUOTES) ?></span></div>
     <nav id="nav">
       <button data-tab="sites" class="active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 4v16"/></svg>站点</button>
       <button data-tab="files"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>文件</button>
