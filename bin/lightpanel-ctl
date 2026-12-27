@@ -280,7 +280,7 @@ act_mkdir_site() {
     if [[ -f "$tpl" ]]; then
       cp "$tpl" "${dir}/webroot/index.php"
     else
-      printf '%s\n' "<?php echo 'It works! ' . PHP_VERSION;" > "${dir}/webroot/index.php"
+      printf '%s\n' "<?php echo 'LightPanel · 站点已就绪 · PHP ' . PHP_VERSION;" > "${dir}/webroot/index.php"
     fi
     chmod 644 "${dir}/webroot/index.php"
   fi

@@ -196,7 +196,7 @@ check('tinyfilemanager pinned', is_file($fm) && hash_file('sha256', $fm) === 'eb
 $wrapper = (string) @file_get_contents($root . '/panel/public/tools/filemanager.php');
 check('filemanager gate', str_contains($wrapper, 'FM_EMBED') && str_contains($wrapper, 'HTTP_X_LIGHTPANEL_ENTRY') && str_contains($wrapper, 'isLoggedIn') && str_contains($wrapper, 'FM_ROOT_PATH'));
 $tpl = (string) @file_get_contents($root . '/panel/templates/site-index.php');
-check('site index template', str_contains($tpl, 'It works!') && str_contains($tpl, 'PHP_VERSION'));
+check('site index template', str_contains($tpl, '站点已就绪') && str_contains($tpl, 'PHP_VERSION') && str_contains($tpl, 'thriken') && str_contains($tpl, 'LNMP 2.4'));
 check('qrcode vendor pinned', hash_file('sha256', $root . '/panel/assets/vendor/qrcode.js') === '79ec86f82856005b1c887905cfccfcfbec3821ca61c7fd5a952faa5f778f791c');
 $certSrc = (string) @file_get_contents($root . '/panel/src/CertService.php');
 preg_match('/preg_split\(\'([^\']+)\'/', $certSrc, $m);

@@ -9,7 +9,7 @@ LightPanel 是 **LNMP 2.4 的 Web 管理层**，不是 `lnmp` 管理命令的图
 - **LNMP 官方脚本只用于底座**：`./install.sh lnmp` 安装环境（定制 `lnmp.conf` 开启 Lua 与 `/home/www` 站点根目录）、`./uninstall.sh` 安全卸载、`lnmp <服务> <操作>` 启停重载；已装合规 LNMP 可直接复用
 - **站点资源由面板自管**：不使用 `lnmp vhost add/del/list`、`lnmp ssl add`、`lnmp database`、`lnmp ftp add`；vhost/pool 由模板生成、经 `lightpanel-ctl` 白名单落盘，状态记在 `/home/www/panel/data/state.json`。**不要用 `lnmp vhost del` 直接删站**，否则面板状态会不同步
 - **安全隔离**：面板专用公网端口 + 自定义入口；独立 `lpuser` 运行、独立 FPM pool 与 socket、root 操作白名单化、每站 `open_basedir`；变更先 `nginx -t`/`php-fpm -t` 校验并回滚
-- **开箱功能**：每站默认 `It works! <PHP版本>` 首页、内嵌文件管理、软删除/回收站/备份、acme.sh DNS 证书、ngx_lua_waf WAF、数据库账号密码复制、审计日志、TOTP 双因素
+- **开箱功能**：每站默认带项目特点与版权署名的起始页（含域名、PHP 版本与配置指引）、内嵌文件管理、软删除/回收站/备份、acme.sh DNS 证书、ngx_lua_waf WAF、数据库账号密码复制、审计日志、TOTP 双因素
 
 ---
 
@@ -88,6 +88,7 @@ sudo php /opt/lightpanel/bin/lp-totp.php --user 'myuser' # 修改管理员用户
 | SSL 证书 · 签发与管理 | ![SSL 证书签发与管理](docs/screenshots/04-cert-issue.png) |
 | SSL 证书 · 设置（DNS API 凭据） | ![DNS API 凭据配置](docs/screenshots/05-cert-settings.png) |
 | 账户安全（2FA 开关） | ![账户安全](docs/screenshots/06-account.png) |
+| 新站点默认起始页 | ![新站点默认起始页](docs/screenshots/07-default-page.png) |
 
 ### TOTP 动态验证码（2FA）使用说明
 
@@ -106,7 +107,7 @@ TOTP（Time-based One-Time Password，RFC 6238）是基于时间的一次性密�
 
 在「站点 → 新增站点」填写域名（如 `example.com`），可选「同时建库建用户」和「启用证书模板」。创建流程：
 
-1. 建立 `/home/www/<域名>/{ssl,webroot,log}`（属主 `www:www`，`ssl` 700、其余 755），并在 `webroot/index.php` 放入默认首页（输出 `It works! <PHP版本>`，已存在则不覆盖）
+1. 建立 `/home/www/<域名>/{ssl,webroot,log}`（属主 `www:www`，`ssl` 700、其余 755），并在 `webroot/index.php` 放入默认起始页（展示站点域名、PHP 版本、LightPanel 特点、版权署名与下一步指引，已存在则不覆盖；模板见 `panel/templates/site-index.php`）
 2. 生成独立 PHP-FPM pool：`/usr/local/php/etc/php-fpm.d/<域名点转下划线>.conf`，独立 socket `/tmp/php-fcgi-<域名点转下划线>.sock`，慢日志阈值 2s，`open_basedir` 限定在站点 `webroot/`
 3. 生成 Nginx vhost：`/usr/local/nginx/conf/vhost/<域名>.conf`
 4. 建库建用户并授权（库名/用户名由域名点、横线转下划线生成），创建成功后页面提示一次性数据库密码；之后可在「数据库」页随时查看和复制
