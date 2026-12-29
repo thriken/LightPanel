@@ -139,13 +139,15 @@ async function renderSites(box) {
       </div>
     </div>
     <div class="card"><h3>站点列表</h3>
-      ${sites.length ? `<table><thead><tr><th>域名</th><th>状态</th><th>数据库</th><th>操作</th></tr></thead><tbody>
+      ${sites.length ? `<table><thead><tr><th>域名</th><th>状态</th><th>运行用户/组</th><th>数据库</th><th>操作</th></tr></thead><tbody>
         ${sites.map(s => `<tr>
           <td>${esc(s.domain)}<br><small>${esc(s.created || '')}</small></td>
           <td><span class="tag ${s.enabled ? 'ok' : 'warn'}">${s.enabled ? '在线' : '已下线 503'}</span> ${s.ssl ? '<span class="tag">SSL</span>' : ''}</td>
+          <td>${esc(s.run_user || 'www')}:${esc(s.run_group || 'www')}</td>
           <td>${s.db ? esc(s.db) : '<small>无</small>'}</td>
           <td style="white-space:nowrap">
             <button class="sm ghost" data-act="toggle" data-d="${esc(s.domain)}" data-up="${s.enabled ? 0 : 1}">${s.enabled ? '停用' : '启用'}</button>
+            <button class="sm ghost" data-act="perms" data-d="${esc(s.domain)}">权限</button>
             <button class="sm ghost" data-act="logs" data-d="${esc(s.domain)}">日志</button>
             <button class="sm danger" data-act="del" data-d="${esc(s.domain)}">删除</button>
           </td></tr>`).join('')}
@@ -154,6 +156,7 @@ async function renderSites(box) {
     ${deleted.length ? `<div class="card"><h3>回收站（软删除）</h3><div class="row">
       ${deleted.map(d => `<button class="sm ghost" data-act="restore" data-d="${esc(d)}">恢复 ${esc(d)}</button>`).join('')}
     </div></div>` : ''}
+    <div id="perm-box"></div>
     <div id="log-box"></div>`;
 
   $('#btn-add').onclick = async () => {
@@ -177,10 +180,33 @@ async function renderSites(box) {
       if (await run('site.delete', {domain: d, purge})) { await refreshBoot(); await render(); }
     } else if (act === 'restore') {
       if (await run('site.restore', {domain: d})) { await refreshBoot(); await render(); }
+    } else if (act === 'perms') {
+      showPerms(d, (boot?.sites || {})[d] || {});
     } else if (act === 'logs') {
       await showLogs(d);
     }
   });
+}
+
+function showPerms(domain, site) {
+  const u = site.run_user || 'www', g = site.run_group || 'www';
+  $('#perm-box').innerHTML = `<div class="card"><h3>${esc(domain)} · 运行用户/组与目录权限修复</h3>
+    <div class="row">
+      <label>用户<input id="perm-user" value="${esc(u)}" placeholder="www 或 1000" required></label>
+      <label>用户组<input id="perm-group" value="${esc(g)}" placeholder="www 或 1000" required></label>
+      <button class="btn" id="perm-save">保存并修复权限</button>
+      <button class="sm ghost" id="perm-reset">恢复 www:www</button>
+    </div>
+    <p class="muted" style="margin:10px 0 0;font-size:12px">填系统用户名或数字 UID/GID（如 <code>1000</code>），禁用 root。保存后自动调整 <code>webroot/</code> 属主与读写权限、同步 PHP-FPM 运行身份；<code>ssl/</code> 与 access/error 日志仍由 <code>www</code> 持有，slow.log 归运行用户。</p>
+  </div>`;
+  const submit = async () => {
+    const data = await run('site.runIdentity', {
+      domain, user: $('#perm-user').value.trim(), group: $('#perm-group').value.trim()
+    }, '运行用户/组已保存，站点目录权限已修复');
+    if (data) { await refreshBoot(); await render(); }
+  };
+  $('#perm-save').onclick = submit;
+  $('#perm-reset').onclick = () => { $('#perm-user').value = 'www'; $('#perm-group').value = 'www'; submit(); };
 }
 
 async function showLogs(domain) {

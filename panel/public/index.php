@@ -154,6 +154,11 @@ if (isset($_GET['api']) || str_ends_with(rtrim($path, '/'), '/api') || str_ends_
                     $sites->clearLogs((string) ($body['domain'] ?? ''));
                     return ['ok' => true];
                 })(),
+                'site.runIdentity' => $sites->setRunIdentity(
+                    (string) ($body['domain'] ?? ''),
+                    (string) ($body['user'] ?? 'www'),
+                    (string) ($body['group'] ?? 'www'),
+                ),
                 'db.list' => ['databases' => $db->listDatabases(), 'credentials' => $db->credentials()],
                 'db.resetPassword' => (function () use ($db, $body) {
                     $db->resetPassword((string) ($body['user'] ?? ''), (string) ($body['password'] ?? ''));

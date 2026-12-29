@@ -9,7 +9,7 @@ LightPanel 是 **LNMP 2.4 的 Web 管理层**，不是 `lnmp` 管理命令的图
 - **LNMP 官方脚本只用于底座**：`./install.sh lnmp` 安装环境（定制 `lnmp.conf` 开启 Lua 与 `/home/www` 站点根目录）、`./uninstall.sh` 安全卸载、`lnmp <服务> <操作>` 启停重载；已装合规 LNMP 可直接复用
 - **站点资源由面板自管**：不使用 `lnmp vhost add/del/list`、`lnmp ssl add`、`lnmp database`、`lnmp ftp add`；vhost/pool 由模板生成、经 `lightpanel-ctl` 白名单落盘，状态记在 `/home/www/panel/data/state.json`。**不要用 `lnmp vhost del` 直接删站**，否则面板状态会不同步
 - **安全隔离**：面板专用公网端口 + 自定义入口；独立 `lpuser` 运行、独立 FPM pool 与 socket、root 操作白名单化、每站 `open_basedir`；变更先 `nginx -t`/`php-fpm -t` 校验并回滚
-- **开箱功能**：每站默认带项目特点与版权署名的起始页（含域名、PHP 版本与配置指引）、内嵌文件管理、软删除/回收站/备份、acme.sh DNS 证书、ngx_lua_waf WAF、数据库账号密码复制、审计日志、TOTP 双因素
+- **开箱功能**：每站默认带项目特点与版权署名的起始页（含域名、PHP 版本与配置指引）、运行用户/组与目录权限修复、内嵌文件管理、软删除/回收站/备份、acme.sh DNS 证书、ngx_lua_waf WAF、数据库账号密码复制、审计日志、TOTP 双因素
 
 ---
 
@@ -89,6 +89,7 @@ sudo php /opt/lightpanel/bin/lp-totp.php --user 'myuser' # 修改管理员用户
 | SSL 证书 · 设置（DNS API 凭据） | ![DNS API 凭据配置](docs/screenshots/05-cert-settings.png) |
 | 账户安全（2FA 开关） | ![账户安全](docs/screenshots/06-account.png) |
 | 新站点默认起始页 | ![新站点默认起始页](docs/screenshots/07-default-page.png) |
+| 运行用户/组与权限修复 | ![运行用户/组与权限修复](docs/screenshots/08-site-perms.png) |
 
 ### TOTP 动态验证码（2FA）使用说明
 
@@ -116,6 +117,14 @@ TOTP（Time-based One-Time Password，RFC 6238）是基于时间的一次性密�
 勾选「启用证书模板」时，若该站点尚无 `/home/www/<域名>/ssl/fullchain.pem`，会直接提示先签发/导入证书，避免弹出 Nginx 原始错误。
 
 **本机白名单**：除普通域名外，站点名允许 `localhost`、`127.0.0.1`、本机 `hostname` 与本机全部 IPv4（如 `192.168.8.250`），便于内网直接按 IP 建站测试；其他外网 IP 与证书签发/导入仍强制真实域名。面板使用独立公网端口，80 端口站点不会抢占面板入口；正常网站访问仍依赖 80 端口的 Host 匹配。
+
+### 运行用户/组与目录权限修复
+
+站点列表的「权限」按钮可设置该站点的 PHP-FPM 运行用户与用户组，并一键修复目录权限（类似 1Panel 的运行用户/组）：
+
+- 用户/组可填系统用户名（如 `www`、`adminer`）或数字 UID/GID（如 `1000`），禁用 `root` / `0`；设置保存在 `state.json` 的 `run_user` / `run_group`，默认 `www:www`
+- 保存时经 `lightpanel-ctl site-perms` 修复权限：`webroot/` 递归归属运行用户/组并补齐读写权限（保留原有可执行位），`ssl/` 保持 `www:www 700`（证书 `key.pem` 600、`fullchain.pem` 644），`log/` 与 `access.log`/`error.log` 保持 `www:www`，`slow.log` 归运行用户；随后更新 PHP-FPM pool 的 `user`/`group` 并 `php-fpm -t` 校验后 reload，失败自动回滚到原身份
+- 典型用途：通过 SFTP/挂载以 UID 1000 上传框架程序时，把站点运行用户设为 `1000`，PHP 即可直接写入缓存与上传目录，无需手动 chown；「恢复 www:www」可一键还原
 
 ### 文件管理
 

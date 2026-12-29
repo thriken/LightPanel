@@ -53,9 +53,11 @@ server {
 NGINX;
     }
 
-    public static function pool(string $domain, Config $config): string
+    public static function pool(string $domain, Config $config, string $runUser = 'www', string $runGroup = 'www'): string
     {
         $domain = Validator::siteHost($domain);
+        $runUser = Validator::runIdentity($runUser);
+        $runGroup = Validator::runIdentity($runGroup);
         $site = $config->get('site_root', '/home/www') . '/' . $domain;
         $root = $site . '/webroot';
         $logs = $site . '/log';
@@ -64,8 +66,8 @@ NGINX;
         return <<<FPM
 ; managed by LightPanel
 [{$name}]
-user = www
-group = www
+user = {$runUser}
+group = {$runGroup}
 listen = {$sock}
 listen.owner = www
 listen.group = www

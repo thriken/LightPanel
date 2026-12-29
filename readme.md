@@ -18,12 +18,12 @@ LightPanel 是面向 **LNMP 2.4** 的轻量级 Web 管理层：以 LNMP 官方�
 
 - **专用公网端口 + 双层入口校验**：安装时 `LP_PORT` 自定义或随机（10000-65535），另分配随机内部后端端口（仅监听 `127.0.0.1`）；公网 vhost 注入 `X-LightPanel-Entry` 头部做二次校验，80 端口完全交给业务站点，因此创建与面板同 IP 的站点也不会顶掉面板
 - **root 操作白名单化**：PHP 以独立用户 `lpuser` 运行，仅能通过 sudoers 允许的固定动作调用 `/opt/lightpanel/bin/lightpanel-ctl`；所有文件内容先由 PHP 写入 stage 目录，由 root 辅助脚本校验后落盘，不开放任意 shell
-- **每站隔离**：独立 Nginx vhost、独立 PHP-FPM pool 与 Unix socket、`open_basedir` 限定 `webroot`、上传目录禁 PHP、隐藏文件拒绝访问、慢日志 2s；新站自动放入带项目特点与版权署名的默认起始页（显示站点域名、PHP 版本、隔离特性与后续指引）
+- **每站隔离**：独立 Nginx vhost、独立 PHP-FPM pool 与 Unix socket、`open_basedir` 限定 `webroot`、上传目录禁 PHP、隐藏文件拒绝访问、慢日志 2s；新站自动放入带项目特点与版权署名的默认起始页（显示站点域名、PHP 版本、隔离特性与后续指引），支持按站点设置 PHP-FPM 运行用户/组并一键修复目录权限
 - **安全变更**：配置写入前执行 `nginx -t` / `php-fpm -t`，失败自动回滚；站点软删除 + 回收站 + 物理删除；所有 API 操作写入审计日志
 - **认证与会话**：管理员用户名 + bcrypt 密码 + 默认关闭的 TOTP 2FA，5 次失败锁 IP 1 小时，会话 8 小时，所有写操作需 CSRF；登录页与控制台均支持明暗主题
 - **开箱能力**：acme.sh DNS API 一键签发（含通配符）、证书导入并自动绑定站点、Tiny File Manager 文件管理、ngx_lua_waf WAF 与 IP 黑白名单、数据库账号密码保险库、全量/单站点/仅数据库备份与安全卸载
 
-**界面预览**：[登录页](docs/screenshots/01-login.png) · [站点管理](docs/screenshots/02-sites.png) · [文件管理](docs/screenshots/03-files.png) · [证书签发与管理](docs/screenshots/04-cert-issue.png) · [DNS API 凭据配置](docs/screenshots/05-cert-settings.png) · [账户安全](docs/screenshots/06-account.png) · [新站点默认起始页](docs/screenshots/07-default-page.png)（详见 `how-to.md`）。
+**界面预览**：[登录页](docs/screenshots/01-login.png) · [站点管理](docs/screenshots/02-sites.png) · [文件管理](docs/screenshots/03-files.png) · [证书签发与管理](docs/screenshots/04-cert-issue.png) · [DNS API 凭据配置](docs/screenshots/05-cert-settings.png) · [账户安全](docs/screenshots/06-account.png) · [新站点默认起始页](docs/screenshots/07-default-page.png) · [运行用户/组与权限修复](docs/screenshots/08-site-perms.png)（详见 `how-to.md`）。
 
 ## 三、安装与环境
 
@@ -120,6 +120,7 @@ PHP 核心类职责：
 ### 5.1 站点与本机白名单
 
 - 目录布局 `/home/www/<域名>/{ssl,webroot,log}`；`ssl` 700 存 `key.pem`/`fullchain.pem`，`webroot` 含默认 `index.php`，`log` 存 `access.log`/`error.log`/`slow.log`
+- 站点运行用户/组可在「权限」中设置为系统用户名或数字 UID/GID（默认 `www:www`，禁用 root），`SiteService::setRunIdentity()` 经 `lightpanel-ctl site-perms` 修复 `webroot/` 归属与权限、同步 `Templates::pool()` 的 `user`/`group` 并校验 reload，失败自动回滚；`ssl/` 与 access/error 日志仍由 `www` 持有，slow.log 归运行用户
 - `Validator::siteHost()` 允许普通域名及本机白名单：`localhost`、`127.0.0.1`、本机 `hostname`、从 `/proc/net/fib_trie` 读取的本机全部 IPv4；证书签发与导入仍强制 `Validator::domain()`（证书域名签发额外允许 `*.` 通配符）
 - 勾选「启用证书模板」但证书文件不存在时，建站前置拦截并给出友好提示，避免 Nginx 原始报错
 - 日志属主 `www`，清空日志经 `clear-logs` 白名单动作执行；启停通过 vhost `# lightpanel:503` + `return 503;` 实现

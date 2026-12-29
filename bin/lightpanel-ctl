@@ -44,6 +44,10 @@ valid_cert_domain() {
   [[ "$1" == "*."* && "$d" == *"."* ]] && valid_domain "$d" || valid_domain "$1"
 }
 valid_name() { [[ "$1" =~ ^[a-zA-Z0-9_-]{1,64}$ ]] && [[ "$1" != *".."* ]]; }
+valid_run_id() {
+  [[ "$1" =~ ^([0-9]{1,10}|[a-zA-Z_][a-zA-Z0-9_.-]{0,31})$ ]] \
+    && [[ "$1" != "0" && "${1,,}" != "root" ]]
+}
 valid_stage_name() { [[ "$1" =~ ^[a-zA-Z0-9_.-]{1,80}$ ]] && [[ "$1" != *".."* ]]; }
 valid_ip() {
   local ip="${1%/*}" prefix="${1#*/}"
@@ -189,7 +193,9 @@ act_write_vhost() {
     die "新 vhost 校验失败，已回滚"
   fi
   if [[ -d "${SITE_ROOT}/${domain}/log" ]]; then
-    chown www:www "${SITE_ROOT}/${domain}/log"/*.log 2>/dev/null || true
+    for f in access.log error.log; do
+      [[ -f "${SITE_ROOT}/${domain}/log/${f}" ]] && chown www:www "${SITE_ROOT}/${domain}/log/${f}" 2>/dev/null || true
+    done
   fi
   nginx_reload
 }
@@ -290,6 +296,44 @@ act_mkdir_site() {
   chmod 644 "${dir}/log"/*.log
   chmod 755 "$dir" "${dir}/webroot" "${dir}/log"
   chmod 700 "${dir}/ssl"
+}
+
+# 修复站点目录归属与权限，并设置 PHP-FPM 运行用户/组（用户名或数字 UID/GID）
+act_site_perms() {
+  [[ $# -eq 3 ]] || die "用法: site-perms <domain> <user> <group>"
+  local domain="$1" u="$2" g="$3" dir
+  valid_domain "$domain" || die "非法域名: $domain"
+  valid_run_id "$u" || die "非法运行用户: $u"
+  valid_run_id "$g" || die "非法运行用户组: $g"
+  dir="${SITE_ROOT}/${domain}"
+  [[ "$dir" == "${SITE_ROOT}/"* ]] || die "路径越界"
+  [[ -d "${dir}/webroot" && -d "${dir}/log" ]] || die "站点目录不存在: $domain"
+
+  # webroot 归属运行用户/组，保留已有可执行位并补齐读写/读取权限
+  chown -R "${u}:${g}" "${dir}/webroot"
+  chmod -R u+rwX,go+rX "${dir}/webroot"
+
+  # ssl 证书目录由 Nginx(www) 读取，log 目录与 access/error 由 Nginx 写入
+  if [[ -d "${dir}/ssl" ]]; then
+    chown www:www "${dir}/ssl"
+    chmod 700 "${dir}/ssl"
+    [[ -f "${dir}/ssl/key.pem" ]] && chmod 600 "${dir}/ssl/key.pem"
+    [[ -f "${dir}/ssl/fullchain.pem" ]] && chmod 644 "${dir}/ssl/fullchain.pem"
+  fi
+  chown www:www "${dir}/log"
+  chmod 755 "${dir}/log"
+  for f in access.log error.log; do
+    if [[ -f "${dir}/log/${f}" ]]; then
+      chown www:www "${dir}/log/${f}"
+      chmod 644 "${dir}/log/${f}"
+    fi
+  done
+  # 慢日志由 PHP-FPM 子进程写入
+  if [[ -f "${dir}/log/slow.log" ]]; then
+    chown "${u}:${g}" "${dir}/log/slow.log"
+    chmod 644 "${dir}/log/slow.log"
+  fi
+  log "站点权限已修复: ${domain} (${u}:${g})"
 }
 
 act_remove_site_dir() {
@@ -595,6 +639,7 @@ case "${1:-}" in
   remove-pool)  shift; act_remove_pool "$@" ;;
   site-toggle)  shift; act_site_toggle "$@" ;;
   mkdir-site)      shift; act_mkdir_site "$@" ;;
+  site-perms)      shift; act_site_perms "$@" ;;
   remove-site-dir) shift; act_remove_site_dir "$@" ;;
   backup-site)     shift; act_backup_site "$@" ;;
   clear-logs)   shift; act_clear_logs "$@" ;;

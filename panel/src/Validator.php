@@ -117,6 +117,16 @@ final class Validator
         return $v;
     }
 
+    /** 站点运行用户/组：系统用户名或数字 UID/GID，禁用 root / 0 */
+    public static function runIdentity(string $v): string
+    {
+        $v = trim($v);
+        if (!preg_match('/^(?:[0-9]{1,10}|[a-zA-Z_][a-zA-Z0-9_.-]{0,31})$/', $v) || $v === '0' || strtolower($v) === 'root') {
+            throw new \InvalidArgumentException('运行用户/组需为系统用户名或数字 UID/GID，且不能为 root');
+        }
+        return $v;
+    }
+
     public static function password(string $v): string
     {
         if (strlen($v) < 12 || strlen($v) > 128 || str_contains($v, "'") || str_contains($v, '\\')) {

@@ -48,6 +48,8 @@ final class SiteService
                 'ssl'      => $ssl,
                 'db'       => $withDb ? $db : null,
                 'db_user'  => $withDb ? $db : null,
+                'run_user' => 'www',
+                'run_group'=> 'www',
                 'created'  => date('c'),
             ];
             return $s;
@@ -95,10 +97,17 @@ final class SiteService
         }
         $site = $state['deleted'][$domain];
         $this->runner->ctlOrFail('mkdir-site', [$domain]);
-        $this->fpm->apply($domain, Templates::pool($domain, $this->config));
+        $this->fpm->apply($domain, Templates::pool(
+            $domain,
+            $this->config,
+            (string) ($site['run_user'] ?? 'www'),
+            (string) ($site['run_group'] ?? 'www'),
+        ));
         $this->nginx->apply($domain, Templates::vhost($domain, $this->config, (bool) ($site['ssl'] ?? false)));
         $this->state->modify(static function (array $s) use ($domain, $site): array {
             unset($s['deleted'][$domain]);
+            $site['run_user'] ??= 'www';
+            $site['run_group'] ??= 'www';
             $s['sites'][$domain] = $site;
             return $s;
         });
@@ -141,6 +150,38 @@ final class SiteService
     {
         // 日志文件属主 www，面板 lpuser 无写权限，经白名单辅助脚本清空
         $this->runner->ctlOrFail('clear-logs', [Validator::siteHost($domain)]);
+    }
+
+    /** 设置站点运行用户/组，并修复站点目录权限；失败时回滚到原身份 */
+    public function setRunIdentity(string $domain, string $user, string $group): array
+    {
+        $domain = Validator::siteHost($domain);
+        $user = Validator::runIdentity($user);
+        $group = Validator::runIdentity($group);
+        $state = $this->state->read();
+        if (!isset($state['sites'][$domain])) {
+            throw new \InvalidArgumentException('站点不存在');
+        }
+        $oldUser = (string) ($state['sites'][$domain]['run_user'] ?? 'www');
+        $oldGroup = (string) ($state['sites'][$domain]['run_group'] ?? 'www');
+
+        try {
+            $this->runner->ctlOrFail('site-perms', [$domain, $user, $group]);
+            $this->fpm->apply($domain, Templates::pool($domain, $this->config, $user, $group));
+        } catch (\Throwable $e) {
+            $this->runner->ctl('site-perms', [$domain, $oldUser, $oldGroup]);
+            $this->fpm->apply($domain, Templates::pool($domain, $this->config, $oldUser, $oldGroup));
+            throw $e;
+        }
+
+        $this->state->modify(static function (array $s) use ($domain, $user, $group): array {
+            if (isset($s['sites'][$domain])) {
+                $s['sites'][$domain]['run_user'] = $user;
+                $s['sites'][$domain]['run_group'] = $group;
+            }
+            return $s;
+        });
+        return ['run_user' => $user, 'run_group' => $group];
     }
 
     private function dbName(string $domain): string
